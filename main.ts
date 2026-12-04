@@ -208,7 +208,9 @@ function decide(line: string): object {
   if (guardUntil < 0 && dd > GUARD) {
     guardUntil = step + COOLDOWN;
     if (s.qty > 0n) {
-      s.pending = { side: 'sell', amount: s.qty, t: tt };
+      const want = E; // pct is 100
+      const q = (want * QTY_PER_UNIT) / k;
+      s.pending = { side: 'sell', amount: q >= s.qty ? s.qty : q, t: tt };
       return { action: 'sell', pct: 100 };
     }
     return { action: 'hold' };
@@ -221,16 +223,24 @@ function decide(line: string): object {
     if (lp > s.peak) s.peak = lp;
     const gain = lp - s.entry;
     const fromPeak = s.peak - lp;
+    // The sell amount is exactly the replay's: floor(E x 100 / 100) worth at the
+    // latest close, or the whole position when that is as much or more. The
+    // double flooring can leave a dust remainder, which the next line sells.
+    const sellAmount = (): bigint => {
+      const want = E; // pct is 100
+      const q = (want * QTY_PER_UNIT) / k;
+      return q >= s.qty ? s.qty : q;
+    };
     if (gain >= log1p(TAKE_PROFIT)) {
-      s.pending = { side: 'sell', amount: s.qty, t: tt };
+      s.pending = { side: 'sell', amount: sellAmount(), t: tt };
       return { action: 'sell', pct: 100 };
     }
     if (gain > 0 && fromPeak >= log1p(TRAIL)) {
-      s.pending = { side: 'sell', amount: s.qty, t: tt };
+      s.pending = { side: 'sell', amount: sellAmount(), t: tt };
       return { action: 'sell', pct: 100 };
     }
     if (gain <= -log1p(STOP)) {
-      s.pending = { side: 'sell', amount: s.qty, t: tt };
+      s.pending = { side: 'sell', amount: sellAmount(), t: tt };
       return { action: 'sell', pct: 100 };
     }
     return { action: 'hold' };
@@ -253,9 +263,15 @@ function decide(line: string): object {
   return { action: 'buy', pct: 100 };
 }
 
-for await (const line of stdinLines()) {
-  // Wait for the pipe to take the answer before reading on: one line out per line in, in lockstep.
-  if (!process.stdout.write(`${JSON.stringify(decide(line))}\n`)) {
-    await new Promise<void>((resolve) => process.stdout.once('drain', resolve));
+async function main(): Promise<void> {
+  for await (const line of stdinLines()) {
+    // Wait for the pipe to take the answer before reading on: one line out per line in, in lockstep.
+    if (!process.stdout.write(`${JSON.stringify(decide(line))}\n`)) {
+      await new Promise<void>((resolve) => process.stdout.once('drain', resolve));
+    }
   }
 }
+
+main().catch(() => {
+  process.exitCode = 1;
+});
